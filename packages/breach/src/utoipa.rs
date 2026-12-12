@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use http::StatusCode;
-use itertools::Itertools;
 use utoipa::openapi::{
     Content, ContentBuilder, OneOfBuilder, RefOr, Response, ResponseBuilder, Schema,
 };
@@ -12,14 +11,18 @@ use utoipa::openapi::{
 pub fn merge_responses(
     responses: impl Iterator<Item = BTreeMap<String, RefOr<Response>>>,
 ) -> BTreeMap<String, RefOr<Response>> {
-    responses
-        .flatten()
-        .chunk_by(|(code, _)| code.clone())
+    let mut responses_by_code: BTreeMap<String, Vec<RefOr<Response>>> = BTreeMap::new();
+
+    for (code, response) in responses.flatten() {
+        responses_by_code.entry(code).or_default().push(response);
+    }
+
+    responses_by_code
         .into_iter()
-        .map(|(code, chunk)| {
+        .map(|(code, responses)| {
             let response = merge_response(
                 StatusCode::from_bytes(code.as_bytes()).expect("valid status code"),
-                chunk.map(|(_, response)| response),
+                responses.into_iter(),
             );
 
             (code, RefOr::T(response))
@@ -40,25 +43,21 @@ fn merge_response(code: StatusCode, responses: impl Iterator<Item = RefOr<Respon
         builder = builder.description(canonical_reason)
     }
 
-    builder = responses
-        .into_iter()
-        .flat_map(|response| response.content)
-        .chunk_by(|(content_type, _)| content_type.clone())
-        .into_iter()
-        .fold(builder, |builder, (content_type, chunk)| {
-            let content = merge_content(
-                chunk
-                    .map(|(_, content)| content)
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            );
+    let mut content_by_type: BTreeMap<String, Vec<Content>> = BTreeMap::new();
+    for response in responses {
+        for (content_type, content) in response.content {
+            content_by_type
+                .entry(content_type)
+                .or_default()
+                .push(content);
+        }
+    }
 
-            if let Some(content) = content {
-                builder.content(content_type, content)
-            } else {
-                builder
-            }
-        });
+    for (content_type, contents) in content_by_type {
+        if let Some(content) = merge_content(contents.into_iter()) {
+            builder = builder.content(content_type, content);
+        }
+    }
 
     // TODO: Merge headers, extensions, links.
 
